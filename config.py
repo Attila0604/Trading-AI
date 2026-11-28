@@ -112,13 +112,13 @@ ATR_SL_MAX_PCT    = _f("ATR_SL_MAX_PCT", 10.0)  # Obergrenze, gegen ATR-Ausreiß
 # Werte sind Richtwerte in % pro Tag - bei Bedarf an die echten
 # Capital.com-Sätze anpassen.
 FINANZIERUNG_AN   = _b("FINANZIERUNG_AN", True)
-FINANZIERUNG_SAETZE = {
-    "EUR/USD": _f("SWAP_FX_PCT",     0.015),
-    "US500":   _f("SWAP_INDEX_PCT",  0.015),
-    "XAU/USD": _f("SWAP_GOLD_PCT",   0.020),
-    "BTC/USD": _f("SWAP_CRYPTO_PCT", 0.060),
-    "ETH/USD": _f("SWAP_CRYPTO_PCT", 0.060),
-}
+# Sätze je Markt aus dem Katalog (maerkte.py), pro Anlageklasse per Env
+# überschreibbar.
+from maerkte import KATALOG as _KATALOG
+_SWAP_ENV = {"Devisen": "SWAP_FX_PCT", "Indizes": "SWAP_INDEX_PCT", "Metalle": "SWAP_GOLD_PCT",
+             "Energie": "SWAP_ENERGIE_PCT", "Krypto": "SWAP_CRYPTO_PCT"}
+FINANZIERUNG_SAETZE = {name: _f(_SWAP_ENV.get(i["klasse"], "SWAP_STANDARD_PCT"), i["swap"])
+                       for name, i in _KATALOG.items()}
 FINANZIERUNG_STANDARD = _f("SWAP_STANDARD_PCT", 0.020)
 
 # ─── Portfolio-Schutz (NEU, greift im Backend) ───────────────
@@ -163,7 +163,13 @@ EIN_TRADE_PRO_ASSET = _b("EIN_TRADE_PRO_ASSET", True)
 # Risk-on/Risk-off-Welt EINE Wette mit vier Tickets. Im September standen
 # vier Shorts gleichzeitig offen - als der Markt drehte, verloren alle
 # zusammen. Deshalb: max. N offene Positionen in dieselbe Richtung.
-MAX_GLEICHE_RICHTUNG = _i("MAX_GLEICHE_RICHTUNG", 2)
+#
+# Seit es mehr Märkte gibt und Indizes/Metalle nur Long handeln, wäre "2" eine
+# Obergrenze von zwei Trades insgesamt. Die Klumpen-Bremse übernimmt jetzt
+# MAX_PRO_KLASSE (BTC+ETH, Gold+Silber laufen fast gleich).
+MAX_GLEICHE_RICHTUNG = _i("MAX_GLEICHE_RICHTUNG", 4)
+# Max. gleichzeitig offene Trades je Anlageklasse (Krypto, Metalle, Indizes ...)
+MAX_PRO_KLASSE       = _i("MAX_PRO_KLASSE", 2)
 
 # ─── Demo-Simulation ─────────────────────────────────────────
 DEMO_STARTKAPITAL = _f("DEMO_STARTKAPITAL", 1000.0)
@@ -180,6 +186,9 @@ CAPITAL_DEMO      = _b("CAPITAL_DEMO", True)
 API_TOKEN         = _s("API_TOKEN", "")
 
 # ─── Sonstiges ───────────────────────────────────────────────
-TRADING_ASSETS    = [a.strip() for a in _s("TRADING_ASSETS", "EUR/USD,BTC/USD,XAU/USD,US500").split(",") if a.strip()]
+# Märkte, auf denen gehandelt wird (Standard aus dem Backtest, siehe maerkte.py).
+# Analysiert wird jeden Morgen der ganze Katalog (MARKT_SCAN).
+from maerkte import STANDARD_HANDEL as _STANDARD_HANDEL, norm as _norm
+TRADING_ASSETS    = [_norm(a) for a in _s("TRADING_ASSETS", ",".join(_STANDARD_HANDEL)).split(",") if a.strip()]
 TRADING_STRATEGY  = _s("TRADING_STRATEGY", "adaptive")
 DASHBOARD_URL     = _s("DASHBOARD_URL", "https://trading-ai-production-5cca.up.railway.app")

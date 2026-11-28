@@ -30,6 +30,7 @@ from money_management import berechne_einsatz, MODI
 from demo_tracker import swap_kosten
 from config import VOLA_ADAPTIV
 import handelsregeln as hr
+import maerkte
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ def _stops_default(stops):
 
 
 # ── 1. Signal-/Trade-Sequenz aus Kerzen (einmalig, kapitalunabhängig) ────────
-def berechne_signale(candles: list, warmup: int = 50) -> list:
+def berechne_signale(candles: list, warmup: int = 50, nur_long: bool = False) -> list:
     """
     Berechnet die Indikator-Signale EINMAL pro Kerze.
     Teuerster Teil des Backtests - wird für alle SL/TP-Kombinationen
@@ -60,7 +61,7 @@ def berechne_signale(candles: list, warmup: int = 50) -> list:
             continue
         sig = ind.get("signal", "neutral")
         action = "long" if sig in ("buy", "strong buy") else ("short" if sig in ("sell", "strong sell") else None)
-        if not action:
+        if not action or (nur_long and action == "short"):   # Richtungsregel wie live
             continue
         signale.append({
             "i":       i,
@@ -153,9 +154,9 @@ def trades_aus_signalen(candles: list, signale: list, sl_pct: float = 1.5, tp_pc
 
 
 def generiere_trades(candles: list, sl_pct: float = 1.5, tp_pct: float = 3.0,
-                     min_confluence: int = 6, warmup: int = 50, **kwargs) -> list:
+                     min_confluence: int = 6, warmup: int = 50, nur_long: bool = False, **kwargs) -> list:
     """Signale berechnen und daraus die Trade-Folge erzeugen (siehe trades_aus_signalen)."""
-    return trades_aus_signalen(candles, berechne_signale(candles, warmup),
+    return trades_aus_signalen(candles, berechne_signale(candles, warmup, nur_long),
                                sl_pct, tp_pct, min_confluence, **kwargs)
 
 
@@ -287,6 +288,7 @@ def vergleiche_modi(candles: list, startkapital: float = 1000.0,
 
     stops = _stops_default(stops)
     trade_seq = generiere_trades(candles, sl_pct, tp_pct, min_confluence, warmup,
+                                 nur_long=bool(asset) and maerkte.nur_long(asset),
                                  stops=stops, resolution=resolution, management=management)
 
     # Haltedauer messen: zeigt, ob der Live-Timeout (MAX_TRADE_TAGE) lang genug ist.
@@ -352,7 +354,8 @@ def optimiere_parameter(candles: list, startkapital: float = 1000.0,
         return {"error": f"Zu wenige Kerzen: {len(candles) if candles else 0}"}
 
     stops = _stops_default(stops)
-    signale = berechne_signale(candles, warmup)   # nur EINMAL berechnen
+    signale = berechne_signale(candles, warmup,   # nur EINMAL berechnen
+                               nur_long=bool(asset) and maerkte.nur_long(asset))
     if len(signale) < 5:
         return {"error": f"Zu wenige Signale in den Daten ({len(signale)})"}
 

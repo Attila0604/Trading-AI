@@ -4,7 +4,6 @@ from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.interval import IntervalTrigger
 from contextlib import asynccontextmanager
 import asyncio, os, sys, json, logging
 from datetime import datetime
@@ -35,10 +34,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
                     stream=sys.stdout, force=True)
 log = logging.getLogger(__name__)
 
-# --- HIER WURDE DER CODE GEHÄRTET (Assets) ---
-RAW_ASSETS      = os.getenv("TRADING_ASSETS", "EUR/USD,BTC/USD,XAU/USD,US500")
-ASSETS          = [a.strip() for a in RAW_ASSETS.split(",") if a.strip()]
-# ---------------------------------------------
+import maerkte
+# Handels-Märkte aus config.py (Standard: Backtest-Auswahl in maerkte.py).
+# Analysiert wird jeden Morgen zusätzlich der ganze Katalog (maerkte.scan_liste).
+from config import TRADING_ASSETS as ASSETS
 
 # Alle aus config.py - EINE Quelle der Wahrheit. Eigene os.getenv-Zeilen mit
 # abweichenden Defaults sind hier schon einmal zum Problem geworden.
@@ -57,8 +56,6 @@ API_TOKEN       = os.getenv("API_TOKEN", "").strip()
 from config import MAX_TRADE_TAGE
 DASHBOARD_URL   = os.getenv("DASHBOARD_URL", "https://trading-ai-production-5cca.up.railway.app")
 
-# Assets die am Wochenende handelbar sind
-WOCHENENDE_ASSETS = {"BTC/USD", "ETH/USD"}
 
 os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -80,7 +77,12 @@ active_config = {
     "conf":     MIN_CONFIDENCE,
     "mode":     "semi",
     "mm_modus": MM_MODUS,
+    # Version der gespeicherten Config. Version 2 = Markt-Katalog: alte
+    # config.json-Dateien hatten die feste 4er-Liste (inkl. EUR/USD, das im
+    # Backtest netto verliert) und werden einmalig auf die neue Auswahl gehoben.
+    "config_version": 2,
 }
+CONFIG_VERSION = 2
 
 # ─── Config-Persistenz ───────────────────────────────────────────────────────
 # Ohne das fällt die Config bei JEDEM Neustart auf die Code-Defaults zurück.
@@ -94,10 +96,18 @@ def config_laden():
         if os.path.exists(CONFIG_FILE):
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 gespeichert = json.load(f)
+            alt = int(gespeichert.get("config_version") or 1) < CONFIG_VERSION
             for k, v in gespeichert.items():
-                if k in active_config and v is not None:
+                if k in active_config and v is not None and k != "config_version":
                     active_config[k] = v
+            if alt:
+                vorher = active_config["assets"]
+                active_config["assets"] = ASSETS.copy()
+                log.info(f"⚙️ Config auf Version {CONFIG_VERSION} gehoben: Märkte {vorher} → {active_config['assets']}")
+            active_config["assets"] = list(dict.fromkeys(maerkte.norm(a) for a in active_config["assets"]))
             log.info(f"⚙️ Config geladen: {CONFIG_FILE}")
+            if alt:
+                config_speichern_datei()
         else:
             log.info("⚙️ Keine gespeicherte Config - Defaults aktiv")
     except Exception as e:
@@ -159,7 +169,7 @@ def ist_wochenende() -> bool:
 def asset_handelbar(asset: str) -> bool:
     """Prüft ob ein Asset aktuell handelbar ist."""
     if ist_wochenende():
-        handelbar = asset.upper() in WOCHENENDE_ASSETS
+        handelbar = maerkte.wochenende_handelbar(asset)
         if not handelbar:
             log.info(f"⚠️ Wochenende → {asset} nicht handelbar")
         return handelbar
@@ -167,9 +177,39 @@ def asset_handelbar(asset: str) -> bool:
 
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
-def morgen_analyse_job():
-    log.info(f"🌅 Morgen-Analyse | {jetzt().strftime('%d.%m.%Y %H:%M')}")
-    schedule_log.append({"time": jetzt().isoformat(), "trigger": "07:00 Morgen-Analyse"})
+LETZTE_ANALYSE_DATEI = os.path.join(DATA_DIR, "letzte_analyse.txt")
+
+
+def letzte_analyse_datum() -> str:
+    try:
+        with open(LETZTE_ANALYSE_DATEI, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def analyse_nachholen_noetig(jetzt_=None) -> bool:
+    """
+    Nach einem Neustart/Redeploy: Werktag, zwischen 07:00 und 12:00, und heute
+    lief noch keine Morgen-Analyse -> nachholen. Vorher ging so ein Tag still
+    verloren (APScheduler verwirft verpasste Läufe, der Jobstore liegt im RAM).
+    """
+    j = jetzt_ or jetzt()
+    if j.weekday() >= 5 or not (7 <= j.hour < 12):
+        return False
+    return letzte_analyse_datum() != j.strftime("%Y-%m-%d")
+
+
+def morgen_analyse_job(trigger: str = "07:00 Morgen-Analyse"):
+    log.info(f"🌅 Morgen-Analyse | {jetzt().strftime('%d.%m.%Y %H:%M')} | {trigger}")
+    schedule_log.append({"time": jetzt().isoformat(), "trigger": trigger})
+    def schreiben(pfad):
+        with open(pfad, "w", encoding="utf-8") as f:
+            f.write(jetzt().strftime("%Y-%m-%d"))
+    try:
+        atomar_schreiben(LETZTE_ANALYSE_DATEI, schreiben)
+    except Exception as e:
+        log.warning(f"Letzte-Analyse-Datum nicht gespeichert: {e}")
     asyncio.run(run_analysis_pipeline(AnalyzeRequest(
         assets=active_config["assets"],
         strategy=active_config["strategy"],
@@ -348,15 +388,26 @@ async def _check_trade_results(offene: list):
 # ── Lifespan ──────────────────────────────────────────────────────────────────
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # misfire_grace_time: APScheduler 3.x verwirft einen Lauf, der mehr als 1 s
+    # zu spät dran ist. coalesce: mehrere verpasste Läufe = einer.
+    robust = {"misfire_grace_time": 3600, "coalesce": True, "max_instances": 1}
     scheduler.add_job(morgen_analyse_job,
         trigger=CronTrigger(day_of_week="mon-fri", hour=7, minute=0, timezone="Europe/Vienna"),
-        id="morgen_analyse", replace_existing=True)
+        id="morgen_analyse", replace_existing=True, **robust)
     scheduler.add_job(tages_report_job,
         trigger=CronTrigger(hour=20, minute=0, timezone="Europe/Vienna"),
-        id="tages_report", replace_existing=True)
+        id="tages_report", replace_existing=True, **robust)
+    # Feste Uhrzeiten statt "alle 4 h ab Start": sonst verschiebt jeder Redeploy den Check
     scheduler.add_job(ergebnis_check_job,
-        trigger=IntervalTrigger(hours=4, timezone="Europe/Vienna"),
-        id="ergebnis_check", replace_existing=True)
+        trigger=CronTrigger(hour="1,5,9,13,17,21", minute=10, timezone="Europe/Vienna"),
+        id="ergebnis_check", replace_existing=True, **robust)
+    if analyse_nachholen_noetig():
+        log.info("⏰ Heutige Morgen-Analyse fehlt (Neustart?) → wird in 60 s nachgeholt")
+        from datetime import timedelta
+        scheduler.add_job(morgen_analyse_job, trigger="date",
+                          run_date=datetime.now() + timedelta(seconds=60),
+                          kwargs={"trigger": "Nachgeholt nach Neustart"},
+                          id="morgen_analyse_nachholen", replace_existing=True, **robust)
     scheduler.start()
 
     try:
@@ -450,6 +501,7 @@ async def run_analysis_pipeline(req: AnalyzeRequest):
             tp_pct=req.tp_pct, position_size=req.position_size,
             capital_client=capital,   # eine Sitzung statt zwei
             skip_assets=offen_assets,
+            scan_assets=maerkte.scan_liste(),   # komplette Marktanalyse
         )
 
        # ── SL/TP festlegen — die KI entscheidet NICHT über Risk-Settings ──
@@ -481,7 +533,11 @@ async def run_analysis_pipeline(req: AnalyzeRequest):
 
         latest_analysis = result
         decisions       = result.get("decisions", [])
-        all_signals     = [d for d in decisions if d.get("action") != "hold"]
+        # Stärkste Signale zuerst: sind mehr Signale da als freie Plätze
+        # (Limits je Klasse/Richtung/Exposure), kommen die besten zum Zug.
+        all_signals     = sorted([d for d in decisions if d.get("action") != "hold"],
+                                 key=lambda d: (bool(d.get("veto")), -int(d.get("confluence") or 0),
+                                                -float(d.get("confidence") or 0)))
         latest_signals  = all_signals
         tracker.save_analysis(result)
 
@@ -634,7 +690,14 @@ async def run_analysis_pipeline(req: AnalyzeRequest):
         if trades_übersprungen > 0:
             msg += f"⏭ {trades_übersprungen} Signal(e) nicht gehandelt ({'Modus Nur Analyse' if nur_analyse else 'Wochenende'})\n"
 
-        msg += f"💡 {overview}\n\n"
+        msg += f"💡 {overview[:600]}\n\n"
+        beobachtet = [z for z in (result.get("marktuebersicht") or {}).get("zeilen", [])
+                      if z.get("signal") and not z.get("handel")]
+        if beobachtet:
+            msg += "👀 *Signale nur beobachtet* (nicht in der Handelsliste):\n"
+            for z in beobachtet[:6]:
+                msg += f"  • {z['asset']} {str(z['signal']).upper()} (Confluence {z.get('confluence')})\n"
+            msg += "\n"
 
         for s in all_signals:
             arrow = "🟢 LONG" if s["action"] == "buy" else "🔴 SHORT"
@@ -723,19 +786,11 @@ async def auto_execute_signals(signals: list, size: float):
     send_whatsapp(f"⚡ Auto-Trade: {executed} ausgeführt | {failed} fehlgeschlagen")
 
 
-# --- HIER WURDE DER CODE GEHÄRTET (Epic Formatierung) ---
 def asset_to_epic(asset: str) -> str:
+    """Capital.com-Epic aus dem Markt-Katalog (maerkte.py)."""
     if not asset:
         return ""
-    clean_asset = asset.strip().upper()
-    return {
-        "EUR/USD": "EURUSD", "GBP/USD": "GBPUSD", "USD/JPY": "USDJPY",
-        "AUD/USD": "AUDUSD", "USD/CHF": "USDCHF",
-        "BTC/USD": "BTCUSD", "ETH/USD": "ETHUSD",
-        "XAU/USD": "GOLD",   "XAG/USD": "SILVER",
-        "US500": "US500",    "US100": "USTEC", "DE40": "DE40",
-    }.get(clean_asset, clean_asset.replace("/", ""))
-# --------------------------------------------------------
+    return maerkte.epic(asset)
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -757,7 +812,8 @@ async def analyze(req: AnalyzeRequest = None, background_tasks: BackgroundTasks 
 @app.post("/config/speichern")
 async def config_speichern(req: ConfigRequest):
     alte_strategie = active_config["strategy"]
-    if req.assets   is not None: active_config["assets"]   = req.assets
+    if req.assets   is not None:
+        active_config["assets"] = list(dict.fromkeys(maerkte.norm(a) for a in req.assets if str(a).strip()))
     if req.strategy is not None: active_config["strategy"] = req.strategy
     if req.risk_pct is not None: active_config["risk_pct"] = req.risk_pct
     if req.sl_pct   is not None: active_config["sl_pct"]   = req.sl_pct
@@ -781,6 +837,21 @@ async def config_speichern(req: ConfigRequest):
 @app.get("/config/aktiv")
 async def config_aktiv():
     return active_config
+
+@app.get("/maerkte")
+async def maerkte_liste():
+    """Markt-Katalog: alle bekannten Märkte, Klasse, Richtungsregel, ob gehandelt wird."""
+    return {"maerkte": maerkte.katalog_api(active_config["assets"]),
+            "handel": active_config["assets"], "scan": maerkte.scan_liste(),
+            "standard_handel": maerkte.STANDARD_HANDEL}
+
+
+@app.get("/markt/uebersicht")
+async def markt_uebersicht():
+    """Komplette Marktanalyse der letzten Pipeline (alle gescannten Märkte)."""
+    u = latest_analysis.get("marktuebersicht") or {}
+    return {"zeit": latest_analysis.get("timestamp"), **u}
+
 
 @app.get("/mm/modi")
 async def mm_modi():

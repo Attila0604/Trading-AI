@@ -27,6 +27,7 @@ from typing import Optional
 
 from openpyxl import load_workbook, Workbook
 
+import maerkte
 from money_management import berechne_einsatz
 from utils.dateien import atomar_speichern, tages_backup
 from config import (DATA_DIR, DEMO_STARTKAPITAL as STARTKAPITAL,
@@ -34,7 +35,7 @@ from config import (DATA_DIR, DEMO_STARTKAPITAL as STARTKAPITAL,
                     STOP_LOSS_PCT as SL_PROZENT, TAKE_PROFIT_PCT as TP_PROZENT,
                     DD_PAUSE_PCT, DD_VORSICHT_PCT, DD_VORSICHT_FAKTOR, DD_PAUSE_TAGE,
                     MAX_EXPOSURE_PCT, MAX_OFFENE_TRADES, EIN_TRADE_PRO_ASSET,
-                    MAX_GLEICHE_RICHTUNG, FINANZIERUNG_AN, FINANZIERUNG_SAETZE,
+                    MAX_GLEICHE_RICHTUNG, MAX_PRO_KLASSE, FINANZIERUNG_AN, FINANZIERUNG_SAETZE,
                     FINANZIERUNG_STANDARD, jetzt)
 
 log = logging.getLogger(__name__)
@@ -71,6 +72,9 @@ COLUMNS = [
     "Signalquelle",  # "regeln" (Regeln + KI-Veto) oder "ki" (alter Ablauf)
     "Veto-Grund",    # nur bei V-Zeilen: warum die KI blockiert hat
     "Veto-P&L",      # nur bei V-Zeilen: was der blockierte Trade gebracht HÄTTE
+    "Signaltyp",     # "trend" (EMA+MACD) oder "rsi" (Gegenbewegung) - für getrennte Auswertung
+    "Confluence",    # Regel-Confluence 1-10
+    "Klasse",        # Anlageklasse (Krypto, Metalle, Indizes, Energie, Devisen)
 ]
 
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -191,7 +195,7 @@ def _parse_zeit(wert) -> Optional[datetime]:
 
 
 def _norm_asset(a) -> str:
-    return str(a or "").strip().upper().replace(" ", "")
+    return maerkte.norm(a)
 
 
 def _ist_veto(t: dict) -> bool:
@@ -293,7 +297,7 @@ def swap_kosten(einsatz: float, sl_pct: float, asset: str, tage: float) -> float
             return 0.0
         tage    = min(tage, 365.0)          # gegen kaputte Zeitstempel
         nominal = einsatz / (sl_pct / 100.0)
-        satz    = FINANZIERUNG_SAETZE.get(str(asset or "").strip(), FINANZIERUNG_STANDARD)
+        satz    = FINANZIERUNG_SAETZE.get(maerkte.norm(asset), FINANZIERUNG_STANDARD)
         return round(nominal * satz / 100.0 * tage, 2)
     except (ValueError, TypeError, ZeroDivisionError):
         return 0.0
@@ -568,6 +572,7 @@ def _risiko_aus_stats(stats: dict) -> dict:
             "max_offene_trades":   MAX_OFFENE_TRADES,
             "ein_trade_pro_asset": EIN_TRADE_PRO_ASSET,
             "max_gleiche_richtung": MAX_GLEICHE_RICHTUNG,
+            "max_pro_klasse":      MAX_PRO_KLASSE,
         },
     }
 
@@ -618,6 +623,17 @@ def signal_oeffnen(signal: dict, einsatz_faktor: float = 1.0) -> dict:
             grund = f"schon {gleiche} offene {wort}-Positionen (Limit {MAX_GLEICHE_RICHTUNG}) - Klumpenrisiko"
             log.warning(f"🛡️ Trade {asset} abgelehnt: {grund}")
             return {"abgelehnt": grund, "asset": asset, "stufe": "RICHTUNG_VOLL"}
+    # ──────────────────────────────────────────────────────────────────
+
+    # ── Klassen-Deckel: BTC+ETH oder Gold+Silber laufen fast gleich ──
+    if MAX_PRO_KLASSE > 0:
+        kl = maerkte.klasse(asset)
+        gleiche_klasse = [t for t in offene_alle if maerkte.klasse(t.get("Asset")) == kl]
+        if len(gleiche_klasse) >= MAX_PRO_KLASSE:
+            grund = (f"schon {len(gleiche_klasse)} offene Trades in {kl} "
+                     f"({', '.join(str(t.get('Asset')) for t in gleiche_klasse)}) - Limit {MAX_PRO_KLASSE}")
+            log.warning(f"🛡️ Trade {asset} abgelehnt: {grund}")
+            return {"abgelehnt": grund, "asset": asset, "stufe": "KLASSE_VOLL"}
     # ──────────────────────────────────────────────────────────────────
 
     faktor = max(0.0, min(1.0, float(einsatz_faktor))) * float(risiko["einsatz_faktor"])
@@ -698,6 +714,9 @@ def signal_oeffnen(signal: dict, einsatz_faktor: float = 1.0) -> dict:
         "MM-Modus": mm_modus_genutzt,
         "MM-Begründung": mm_begruendung,
         "Signalquelle": signal.get("signalQuelle") or "ki",
+        "Signaltyp": signal.get("signalTyp") or "",
+        "Confluence": signal.get("confluence") or "",
+        "Klasse": maerkte.klasse(asset),
     }
 
     trades.append(neue_zeile)
@@ -881,6 +900,9 @@ def veto_protokollieren(signal: dict) -> dict:
         "MM-Modus": mm["modus"], "MM-Begründung": "hypothetisch (Veto)",
         "Signalquelle": signal.get("signalQuelle") or "regeln",
         "Veto-Grund": grund[:250], "Veto-P&L": 0.0,
+        "Signaltyp": signal.get("signalTyp") or "",
+        "Confluence": signal.get("confluence") or "",
+        "Klasse": maerkte.klasse(signal.get("asset")),
     }
     alle.append(zeile)
     _speichere_trades(alle)

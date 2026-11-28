@@ -64,7 +64,7 @@ CALLMEBOT_PHONE=4312345678   # Österreich: 43 + Nummer ohne 0
 CALLMEBOT_APIKEY=123456
 
 # Trading-Konfiguration
-TRADING_ASSETS=EUR/USD,BTC/USD,XAU/USD,US500
+TRADING_ASSETS=BTC/USD,ETH/USD,XAU/USD,XAG/USD,OIL,US100   # optional, Standard aus maerkte.py
 TRADING_STRATEGY=adaptive
 MAX_RISK_PCT=2
 STOP_LOSS_PCT=1.5
@@ -198,7 +198,29 @@ Greift in `demo_tracker.get_risiko_status()` **vor** jedem Demo-Trade – nicht 
 | `BREAKEVEN_AB_R` | 1.0 | Mindestgewinn in R, bevor nachgezogen wird (verhindert Nachziehen bei Rauschen) |
 | `BREAKEVEN_STOP_R` | 0.3 | Wo der Stop dann liegt, in R — nicht auf dem Entry, sondern im Gewinn |
 | `MAX_TRADE_TAGE` | 45 | Danach Schließen zum Marktpreis (Wochen-Horizont) |
-| `MAX_GLEICHE_RICHTUNG` | 2 | Max. offene Positionen in dieselbe Richtung (Klumpenrisiko) |
+| `MAX_GLEICHE_RICHTUNG` | 4 | Max. offene Positionen in dieselbe Richtung (Klumpenrisiko) |
+| `MAX_PRO_KLASSE` | 2 | Max. offene Positionen je Anlageklasse (z. B. BTC + ETH, Gold + Silber) |
+
+### Märkte & komplette Marktanalyse (seit 28.11.2026)
+
+Alle Märkte stehen in `maerkte.py` (Epic, Anlageklasse, Finanzierung, Richtungsregel).
+Jeden Morgen werden **alle 18 Märkte** analysiert (Devisen, Indizes, Metalle, Energie,
+Krypto), gehandelt wird nur auf der Auswahl im Dashboard (Konfiguration → Assets).
+Die Marktübersicht steht im Tab *Signale* und als Zusammenfassung in der WhatsApp.
+
+* Standard-Handelsliste aus dem 10-Jahres-Backtest (`docs/ANALYSE_2026-11.md`):
+  BTC, ETH, Gold, Silber, Öl, US100. Devisen verlieren dort nach Finanzierung und
+  werden nur beobachtet.
+* Indizes, Metalle und Energie werden **nur Long** gehandelt (Shorts verloren im
+  Backtest schon vor Kosten). `NUR_LONG=aus` schaltet das ab, `NUR_LONG=US500,GOLD`
+  setzt eine eigene Liste.
+* `MARKT_SCAN` (Komma-Liste) begrenzt die Analyse, Standard ist der ganze Katalog.
+* Heißt ein Epic bei Capital.com anders, wird der Markt automatisch über die Suche
+  gefunden (Log: „Epic per Suche gefunden“).
+* Signale werden nur aus **fertigen** Kerzen berechnet (die laufende Tageskerze um
+  07:00 wird verworfen) - genau wie im Backtest.
+* Verpasste 07:00-Analyse (Redeploy, Neustart) wird bis 12:00 automatisch nachgeholt.
+* Neue Excel-Spalten: `Signaltyp` (trend/rsi), `Confluence`, `Klasse`.
 
 ### Volatilitäts-adaptive SL/TP
 

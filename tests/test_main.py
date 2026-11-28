@@ -231,3 +231,41 @@ def test_veto_bekommt_denselben_stopnachzug(app_env, monkeypatch):
     asyncio.run(main._pruefe_vetos(tracker.get_offene_vetos()))
     v = tracker.get_offene_vetos()[0]
     assert v["BE-Stop"] == pytest.approx(1.1 * 1.006)
+
+
+# ─── Markt-Katalog, Config-Umstellung, Nachholen ─────────────
+def test_alte_config_wird_auf_markt_katalog_gehoben(tmp_path, monkeypatch):
+    import json
+    import maerkte
+    datei = tmp_path / "config.json"
+    datei.write_text(json.dumps({"assets": ["EUR/USD", "BTC/USD", "XAU/USD"], "conf": 60}))
+    monkeypatch.setattr(main, "CONFIG_FILE", str(datei))
+    monkeypatch.setitem(main.active_config, "assets", ["X"])
+    main.config_laden()
+    assert main.active_config["assets"] == [maerkte.norm(a) for a in main.ASSETS]
+    assert json.loads(datei.read_text())["config_version"] == main.CONFIG_VERSION
+    # einmal umgestellt: eigene Auswahl bleibt erhalten
+    gespeichert = json.loads(datei.read_text())
+    gespeichert["assets"] = ["GOLD", "btcusd"]
+    datei.write_text(json.dumps(gespeichert))
+    main.config_laden()
+    assert main.active_config["assets"] == ["XAU/USD", "BTC/USD"]
+
+
+def test_analyse_nachholen(tmp_path, monkeypatch):
+    from datetime import datetime
+    monkeypatch.setattr(main, "LETZTE_ANALYSE_DATEI", str(tmp_path / "letzte.txt"))
+    montag_8 = datetime(2026, 11, 30, 8, 0)
+    assert main.analyse_nachholen_noetig(montag_8) is True
+    assert main.analyse_nachholen_noetig(datetime(2026, 11, 30, 6, 59)) is False   # vor 07:00
+    assert main.analyse_nachholen_noetig(datetime(2026, 11, 28, 8, 0)) is False    # Samstag
+    (tmp_path / "letzte.txt").write_text("2026-11-30")
+    assert main.analyse_nachholen_noetig(montag_8) is False
+
+
+def test_maerkte_endpoint(app_env):
+    c = TestClient(main.app)
+    r = c.get("/maerkte").json()
+    namen = {m["asset"] for m in r["maerkte"]}
+    assert {"BTC/USD", "US100", "OIL", "EUR/USD"} <= namen
+    assert len(r["scan"]) >= 15

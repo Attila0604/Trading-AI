@@ -51,9 +51,7 @@ def test_veto_agent_kaputte_antwort_heisst_kein_veto(monkeypatch):
     assert r["fehler"] is True and r["pruefungen"] == {}
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BEFUND: Schreibt das Modell das Asset anders als angefragt (z.B. 'EURUSD' statt "
-    "'EUR/USD'), wird das Veto stillschweigend ignoriert und der Trade trotzdem eröffnet."))
+# M2 behoben: Asset-Namen werden über maerkte.norm normalisiert
 def test_veto_robust_gegen_asset_schreibweise(monkeypatch):
     monkeypatch.setattr(agents, "call_claude", lambda *a, **k:
                         '{"pruefungen":[{"asset":"EURUSD","veto":true,"grund":"EZB","ereignis":"EZB"}],'
@@ -63,10 +61,59 @@ def test_veto_robust_gegen_asset_schreibweise(monkeypatch):
     assert res["decisions"][0]["veto"] is True
 
 
-def test_pipeline_ueberspringt_offene_assets():
-    class KeinClient:
+def test_pipeline_ueberspringt_offene_assets(monkeypatch):
+    """Offener Trade: Markt wird noch analysiert (Übersicht), aber keine Entscheidung, keine KI."""
+    monkeypatch.setattr(agents, "veto_agent", lambda s: (_ for _ in ()).throw(AssertionError("keine KI")))
+    kerzen = kerzen_aus_closes(trend_closes())
+
+    class Client:
         def is_connected(self):
-            raise AssertionError("darf nicht aufgerufen werden")
-    res = asyncio.run(agents.run_pipeline(["EUR/USD"], capital_client=KeinClient(),
+            return True
+
+        async def get_historical_prices(self, epic, res, n):
+            return kerzen
+
+    res = asyncio.run(agents.run_pipeline(["EUR/USD"], capital_client=Client(),
                                           skip_assets=["EUR/USD"]))
     assert res["decisions"] == [] and res["uebersprungen"] == ["EUR/USD"]
+    zeile = res["marktuebersicht"]["zeilen"][0]
+    assert zeile["asset"] == "EUR/USD" and zeile["status"] == "Trade offen"
+
+
+def test_pipeline_scannt_alle_maerkte_handelt_nur_auswahl(monkeypatch):
+    gepruefte = []
+    monkeypatch.setattr(agents, "veto_agent", lambda s: gepruefte.extend(x["asset"] for x in s) or
+                        {"pruefungen": {}, "marktlage": "", "fehler": False})
+    kerzen = kerzen_aus_closes(trend_closes())
+
+    class Client:
+        def is_connected(self):
+            return True
+
+        async def get_historical_prices(self, epic, res, n):
+            return kerzen
+
+    res = asyncio.run(agents.run_pipeline(["BTC/USD"], capital_client=Client(),
+                                          scan_assets=["EUR/USD", "GOLD", "US100"]))
+    assert [d["asset"] for d in res["decisions"]] == ["BTC/USD"]
+    assert gepruefte == ["BTC/USD"]                     # KI nur für Handels-Märkte
+    zeilen = {z["asset"]: z for z in res["marktuebersicht"]["zeilen"]}
+    assert set(zeilen) == {"BTC/USD", "EUR/USD", "XAU/USD", "US100"}
+    assert zeilen["EUR/USD"]["status"] == "Signal (nur beobachtet)"
+    assert "Marktbreite" in res["marketOverview"]
+
+
+def test_nur_abgeschlossene_kerzen():
+    from datetime import datetime
+    k = [{"time": "2026-11-26T00:00:00", "close": 1}, {"time": "2026-11-27T00:00:00", "close": 2},
+         {"time": "2026-11-28T00:00:00", "close": 3}]
+    jetzt = datetime(2026, 11, 28, 6, 0)                # 07:00 Wien: Tageskerze erst 6 h alt
+    assert [c["close"] for c in agents.nur_abgeschlossene(k, "DAY", jetzt)] == [1, 2]
+    assert len(agents.nur_abgeschlossene(k, "DAY", datetime(2026, 11, 29, 0, 1))) == 3
+
+
+def test_nur_long_unterdrueckt_shorts():
+    abwaerts = kerzen_aus_closes([400 - c for c in trend_closes()])   # gespiegelter Trend
+    assert agents.regel_signal("BTC/USD", abwaerts)["signal"] == "short"
+    r = agents.regel_signal("US100", abwaerts)            # Index: nur Long
+    assert r["signal"] is None and "nur Long" in r["grund"]

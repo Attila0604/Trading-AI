@@ -234,6 +234,14 @@ button:hover{filter:brightness(1.15)}
       </div>
     </div>
   </div>
+  <div class="card">
+    <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <span>🌍 MARKTÜBERSICHT – ALLE MÄRKTE</span>
+      <span id="markt-zeit" style="color:var(--muted);font-size:10px;font-weight:400"></span>
+    </div>
+    <div id="markt-text" style="color:var(--text);font-size:11px;line-height:1.5;margin-bottom:10px"></div>
+    <div id="markt-wrap" style="overflow-x:auto"><div class="empty"><div class="empty-i">🌍</div><div class="empty-t">Noch keine Analyse – „Analyse starten“</div></div></div>
+  </div>
 </div>
 
 <!-- ═══ PORTFOLIO ═══ -->
@@ -259,7 +267,8 @@ button:hover{filter:brightness(1.15)}
           <span>ASSETS</span>
           <span id="aktive-assets-count" style="color:var(--cyan);font-size:10px;font-weight:400"></span>
         </div>
-        <div id="asset-chips" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px"></div>
+        <div style="color:var(--muted);font-size:10px;line-height:1.5;margin-bottom:8px">Antippen = handeln an/aus. Analysiert werden jeden Morgen <b>alle</b> Märkte, gehandelt nur die markierten. ⬆ = nur Long.</div>
+        <div id="asset-chips" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px"></div>
         <div style="display:flex;gap:6px">
           <input type="text" id="asset-inp" placeholder="z.B. ETH/USD" onkeydown="if(event.key==='Enter')addAsset()" style="flex:1;background:var(--s);border:1px solid var(--b);border-radius:4px;padding:6px 9px;color:var(--text);font-size:11px;font-family:var(--font);outline:none">
           <button onclick="addAsset()" style="background:#f5c51822;color:var(--gold);border:1px solid #f5c51844;border-radius:4px;padding:5px 14px;font-size:15px;cursor:pointer">+</button>
@@ -402,7 +411,7 @@ button:hover{filter:brightness(1.15)}
 <script>
 // ═══ STATE ════════════════════════════════════════════════════════════
 let signals=[], demoData={}, pipelineRunning=false;
-let cfg={assets:["EUR/USD","BTC/USD","XAU/USD","US500"],strategy:"adaptive",risk:2,sl:1.5,tp:3,size:1000,conf:60,mode:"semi",mm_modus:"fixed_percent"};
+let cfg={assets:["BTC/USD","ETH/USD","XAU/USD","XAG/USD","OIL","US100"],strategy:"adaptive",risk:2,sl:1.5,tp:3,size:1000,conf:60,mode:"semi",mm_modus:"fixed_percent"};
 const STRATS=[
   {id:"trend",name:"Trend Following",tf:"4H-1D"},{id:"reversion",name:"Mean Reversion",tf:"1H-4H"},
   {id:"breakout",name:"Breakout Hunter",tf:"1H-4H"},{id:"news",name:"News Catalyst",tf:"5M-1H"},
@@ -552,7 +561,7 @@ function showTab(name,btn){
   if(name==="signale")ladeSignale();
   if(name==="portfolio")ladePortfolio();
   if(name==="einstellungen")ladeSettings();
-  if(name==="config"){ladeAktiveConfig();renderAssets();renderStrats();renderSliders();renderModes();renderMM();renderBacktestAssets();updateConfigPreview();}
+  if(name==="config"){ladeAktiveConfig();ladeKatalog();renderAssets();renderStrats();renderSliders();renderModes();renderMM();renderBacktestAssets();updateConfigPreview();}
 }
 
 // ═══ DEMO KAPITAL ═════════════════════════════════════════════════════
@@ -849,19 +858,45 @@ async function configSpeichern(){
   }else toast("Fehler beim Speichern","err");
 }
 
+let katalog=null;
+async function ladeKatalog(){
+  if(katalog)return katalog;
+  const r=await api("/maerkte");
+  if(r&&r.maerkte){katalog=r.maerkte;renderAssets();}
+  return katalog;
+}
+function chipHtml(a,aktiv,extra,onclick){
+  const c=aktiv?"var(--gold)":"var(--muted)";
+  return `<span onclick="${onclick}" style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:4px;font-size:11px;background:${aktiv?"#f5c51822":"transparent"};color:${c};border:1px solid ${aktiv?"#f5c51855":"var(--b)"}">${aktiv?"✓ ":""}${esc(a)}${extra}</span>`;
+}
 function renderAssets(){
   const wrap=document.getElementById("asset-chips");if(!wrap)return;
-  wrap.innerHTML="";
-  cfg.assets.forEach((a,i)=>{
-    const div=document.createElement("div");
-    div.style.cssText="display:flex;align-items:center;gap:4px;background:var(--s);border:1px solid var(--b);border-radius:4px;padding:3px 9px;font-size:11px;color:var(--cyan);font-weight:500";
-    div.innerHTML=`${esc(a)}<span style="color:var(--muted);cursor:pointer;font-size:10px" onclick="removeAssetIdx(${i})">×</span>`;
-    wrap.appendChild(div);
+  if(!katalog){ladeKatalog();}
+  const kat=katalog||[];
+  const bekannt=new Set(kat.map(m=>m.asset));
+  const gruppen={};
+  kat.forEach(m=>{(gruppen[m.klasse]=gruppen[m.klasse]||[]).push(m);});
+  let html="";
+  Object.keys(gruppen).forEach(k=>{
+    html+=`<div><div style="color:var(--muted);font-size:9px;letter-spacing:.12em;margin-bottom:4px">${esc(k.toUpperCase())}</div><div style="display:flex;flex-wrap:wrap;gap:5px">`+
+      gruppen[k].map(m=>chipHtml(m.asset,cfg.assets.includes(m.asset),m.richtung==="long"?' <span title="nur Long">⬆</span>':"",`toggleAsset('${safeId(m.asset.replace("/","_"))}')`)).join("")+`</div></div>`;
   });
+  const fremd=cfg.assets.filter(a=>!bekannt.has(a));
+  if(fremd.length){
+    html+=`<div><div style="color:var(--muted);font-size:9px;letter-spacing:.12em;margin-bottom:4px">EIGENE</div><div style="display:flex;flex-wrap:wrap;gap:5px">`+
+      fremd.map(a=>chipHtml(a,true,' <span style="font-size:10px">×</span>',`removeAssetIdx(${cfg.assets.indexOf(a)})`)).join("")+`</div></div>`;
+  }
+  wrap.innerHTML=html;
   const cnt=document.getElementById("aktive-assets-count");
-  if(cnt)cnt.textContent=cfg.assets.length+" Assets";
+  if(cnt)cnt.textContent=cfg.assets.length+" gehandelt · "+(kat.length||"?")+" analysiert";
   renderBacktestAssets();
-  updateConfigPreview();
+  if(typeof updateConfigPreview==="function")updateConfigPreview();
+}
+function toggleAsset(idSafe){
+  const name=((katalog||[]).find(m=>m.asset.replace("/","_")===idSafe)||{}).asset;
+  if(!name)return;
+  if(cfg.assets.includes(name))cfg.assets=cfg.assets.filter(x=>x!==name);else cfg.assets.push(name);
+  renderAssets();
 }
 function addAsset(){const inp=document.getElementById("asset-inp");const v=inp.value.trim().toUpperCase();if(v&&!cfg.assets.includes(v)){cfg.assets.push(v);inp.value="";renderAssets();}}
 function removeAsset(a){cfg.assets=cfg.assets.filter(x=>x!==a);renderAssets();}
@@ -992,8 +1027,9 @@ async function parameterOptimieren(){
 function renderBacktestAssets(){
   const sel=document.getElementById("bt-asset");if(!sel)return;
   const prev=sel.value;
-  sel.innerHTML=cfg.assets.map(a=>`<option value="${esc(a)}">${esc(a)}</option>`).join("");
-  if(prev&&cfg.assets.includes(prev))sel.value=prev;
+  const liste=[...new Set([...cfg.assets,...(katalog||[]).map(m=>m.asset)])];
+  sel.innerHTML=liste.map(a=>`<option value="${esc(a)}">${esc(a)}${cfg.assets.includes(a)?"":" (beobachtet)"}</option>`).join("");
+  if(prev&&liste.includes(prev))sel.value=prev;
 }
 async function backtestStarten(){
   const asset=document.getElementById("bt-asset").value||cfg.assets[0];
@@ -1113,6 +1149,7 @@ async function startPipeline(){
       }
       setAgent("exec","done");
       setTimeout(ladeDemo,2000);
+      setTimeout(ladeMarkt,2500);
     },15000);
   }else{
     logMsg("⚠️","Backend nicht erreichbar","log-warning");
@@ -1126,7 +1163,34 @@ async function startPipeline(){
   },16000);
 }
 
+async function ladeMarkt(){
+  const r=await api("/markt/uebersicht");
+  const wrap=document.getElementById("markt-wrap");if(!wrap)return;
+  if(!r||!r.zeilen||!r.zeilen.length)return;
+  document.getElementById("markt-text").textContent=r.text||"";
+  document.getElementById("markt-zeit").textContent=r.zeit?("Stand "+new Date(r.zeit).toLocaleString("de-AT")):"";
+  const pf=v=>v==null?"—":`<span style="color:${v>=0?"#10b981":"#f43f5e"}">${v>=0?"+":""}${fmt(v,1)}%</span>`;
+  const tr=t=>t==="uptrend"?'<span style="color:#10b981">▲ auf</span>':t==="downtrend"?'<span style="color:#f43f5e">▼ ab</span>':'<span style="color:var(--muted)">↔ seitw.</span>';
+  const st=z=>{
+    const s=z.status||"";const sig=z.signal?(z.signal==="long"?"LONG":"SHORT"):"";
+    if(s==="Signal")return `<span class="badge" style="background:#10b98120;color:#10b981;border:1px solid #10b98144">${sig}</span>`;
+    if(s.startsWith("Signal"))return `<span class="badge" style="background:#22d3ee15;color:#22d3ee;border:1px solid #22d3ee33" title="nicht in der Handelsliste">👀 ${sig}</span>`;
+    if(s==="Trade offen")return '<span style="color:var(--gold)">offen</span>';
+    return `<span style="color:var(--muted)">${esc(s)}</span>`;
+  };
+  wrap.innerHTML=`<table class="trade-table" style="min-width:720px"><thead><tr>
+    <th>MARKT</th><th>KLASSE</th><th>KURS</th><th>1 TAG</th><th>20 TAGE</th><th>TREND</th><th>RSI</th><th>ATR</th><th>CONFL.</th><th>STATUS</th>
+  </tr></thead><tbody>${r.zeilen.map(z=>`<tr title="${esc(z.grund||"")}">
+    <td style="color:${z.handel?"var(--cyan)":"var(--text)"}">${esc(z.asset)}${z.richtungsregel==="nur Long"?' <span style="color:var(--muted)" title="nur Long">⬆</span>':""}</td>
+    <td style="color:var(--muted)">${esc(z.klasse)}</td>
+    <td>${z.kurs!=null?esc(Number(z.kurs).toPrecision(6)):"—"}</td>
+    <td>${pf(z.chg1d)}</td><td>${pf(z.chg20d)}</td><td>${z.trend?tr(z.trend):"—"}</td>
+    <td>${z.rsi!=null?fmt(z.rsi,0):"—"}</td><td>${z.atrPct!=null?fmt(z.atrPct,2)+"%":"—"}</td>
+    <td>${z.confluence!=null?esc(z.confluence):"—"}</td><td>${st(z)}</td></tr>`).join("")}</tbody></table>`;
+}
+
 async function ladeSignale(){
+  ladeMarkt();
   const sig=await api("/signals");
   if(sig&&sig.signals&&sig.signals.length>0){
     signals=sig.signals.map(s=>({...s,status:s.status||"pending"}));

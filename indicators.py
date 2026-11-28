@@ -195,11 +195,13 @@ def calculate_all_indicators(candles: list[dict]) -> dict:
             trend_richtung = "sell"
 
     signal = "neutral"
+    signal_typ = None          # "trend" (EMA+MACD) oder "rsi" (Gegenbewegung)
     confluence = 5
     if trend_richtung:
         # Trend + MACD bestimmen die Richtung, ein RSI-Extrem in dieselbe
         # Richtung verstärkt, eines in die Gegenrichtung zählt nicht.
         signal = trend_richtung
+        signal_typ = "trend"
         confluence += 2
         if rsi_richtung == trend_richtung:
             signal = "strong " + trend_richtung
@@ -207,6 +209,7 @@ def calculate_all_indicators(candles: list[dict]) -> dict:
     elif rsi_richtung:
         # Reines RSI-Signal (Mean Reversion) wie bisher
         signal = rsi_richtung
+        signal_typ = "rsi"
         confluence += 1
 
     # Bollinger: beim Trend-Signal bestätigt ein Ausbruch IN Trendrichtung,
@@ -235,6 +238,7 @@ def calculate_all_indicators(candles: list[dict]) -> dict:
         "currentPrice":    round(current, 5),
         "trend":           trend,
         "signal":          signal,
+        "signalTyp":       signal_typ,
         "rsi":             rsi_val,
         "macd":            macd_data,
         "ema20":           round(e20, 5) if e20 else None,
