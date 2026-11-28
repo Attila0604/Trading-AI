@@ -293,7 +293,8 @@ class CapitalClient:
 
     async def search_markets(self, query: str) -> list:
         try:
-            data = await self._get(f"/markets?searchTerm={query}&limit=5")
+            from urllib.parse import quote
+            data = await self._get(f"/markets?searchTerm={quote(str(query))}&limit=5")
             return data.get("markets", [])
         except Exception as e:
             log.error(f"search_markets Fehler: {e}")

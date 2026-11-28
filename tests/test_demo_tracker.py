@@ -58,13 +58,25 @@ def test_ein_trade_pro_asset(frischer_tracker):
     assert r.get("stufe") == "ASSET_OFFEN"
 
 
-def test_korrelationsdeckel_gleiche_richtung(frischer_tracker):
+def test_korrelationsdeckel_gleiche_richtung(frischer_tracker, monkeypatch):
+    monkeypatch.setattr(frischer_tracker, "MAX_GLEICHE_RICHTUNG", 2)
+    monkeypatch.setattr(frischer_tracker, "MAX_PRO_KLASSE", 0)
     frischer_tracker.signal_oeffnen(_signal("EUR/USD"))
     frischer_tracker.signal_oeffnen(_signal("XAU/USD", entry=2000))
     r = frischer_tracker.signal_oeffnen(_signal("US500", entry=5000))
     assert r.get("stufe") == "RICHTUNG_VOLL"
     # Gegenrichtung ist erlaubt
     assert frischer_tracker.signal_oeffnen(_signal("US500", "sell", 5000)).get("ID") == "T0003"
+
+
+def test_klassen_deckel(frischer_tracker, monkeypatch):
+    monkeypatch.setattr(frischer_tracker, "MAX_PRO_KLASSE", 2)
+    frischer_tracker.signal_oeffnen(_signal("XAU/USD", entry=2000))
+    frischer_tracker.signal_oeffnen(_signal("XAG/USD", entry=30))
+    r = frischer_tracker.signal_oeffnen(_signal("COPPER", entry=4))
+    assert r.get("stufe") == "KLASSE_VOLL"
+    t = frischer_tracker.signal_oeffnen(_signal("BTC/USD", entry=90000))
+    assert t.get("Klasse") == "Krypto" and t.get("Status") == "offen"
 
 
 def test_finanzierung_macht_aus_knappem_gewinn_einen_verlust(frischer_tracker, monkeypatch):

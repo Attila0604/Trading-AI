@@ -202,3 +202,22 @@ das muss sich aber erst außerhalb der Lerndaten bestätigen (Punkt 12).
 Der aktuelle Demo-Stand (+4,7 %) ist erfreulich, aber noch kein Beleg. Das Ziel der
 nächsten Monate sollte sein, dass Live und Backtest **dasselbe** messen (Stufe 1)
 und die Kosten stimmen (Punkt 8). Dann sagt jeder weitere Demo-Trade etwas aus.
+
+---
+
+## 6. Umgesetzt (28.11.2026)
+
+| Punkt | Änderung |
+|---|---|
+| N1 / 1 | Nur fertige Kerzen: `agents.nur_abgeschlossene` verwirft die laufende Tageskerze. |
+| N2 / 2 | Scheduler mit `misfire_grace_time=3600`, `coalesce`; fehlende Morgen-Analyse wird nach Neustart bis 12:00 nachgeholt; Ergebnis-Check zu festen Uhrzeiten. |
+| N8 / 3 | Excel-Spalten `Signaltyp`, `Confluence`, `Klasse`. |
+| M2 / 4 | Veto-Zuordnung über `maerkte.norm` (EURUSD = EUR/USD = eurusd). |
+| M5 | Ein Markt-Katalog (`maerkte.py`) statt zwei Epic-Mappings. |
+| 6 / 7 | Handelsliste aus dem Backtest (ohne Devisen), Long-only für Indizes/Metalle/Energie - auch im Backtest-Endpoint. |
+| neu | Komplette Marktanalyse über 18 Märkte jeden Morgen (ohne KI-Kosten), Dashboard-Tabelle, Klassen-Deckel `MAX_PRO_KLASSE`, stärkste Signale zuerst. |
+
+Backtest der zusätzlichen Märkte (10 Jahre, netto, mit Richtungsregel):
+US100 +0,35 · ETH +0,22 · Silber +0,11 · Öl +0,12 · J225 +0,08 · Erdgas +0,06 ·
+US30 +0,05 · Kupfer +0,03 · US500 ±0 · DE40 −0,04 · GBP/USD −0,17 · AUD/USD −0,23 ·
+USD/JPY −0,25 · UK100 −0,27 · USD/CHF −0,30.

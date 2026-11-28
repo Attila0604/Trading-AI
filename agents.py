@@ -1,5 +1,8 @@
 import os, json, logging
+from datetime import datetime, timedelta, timezone
 from anthropic import Anthropic
+
+import maerkte
 
 log = logging.getLogger(__name__)
 
@@ -34,14 +37,38 @@ try:
 except (ValueError, TypeError):
     REGEL_MIN_CONFLUENCE = 6
 
-# Asset → Capital.com Epic Mapping
-EPIC_MAP = {
-    "BTC/USD": "BTCUSD",
-    "ETH/USD": "ETHUSD",
-    "EUR/USD": "EURUSD",
-    "XAU/USD": "GOLD",
-    "US500":   "US500",
+# Asset → Capital.com Epic: zentral in maerkte.py (vorher zwei abweichende Mappings)
+
+# Dauer einer Kerze in Tagen - zum Erkennen der noch laufenden Kerze
+KERZEN_DAUER_TAGE = {
+    "MINUTE": 1/1440, "MINUTE_5": 5/1440, "MINUTE_15": 15/1440, "MINUTE_30": 30/1440,
+    "HOUR": 1/24, "HOUR_4": 4/24, "DAY": 1.0, "WEEK": 7.0,
 }
+
+
+def nur_abgeschlossene(candles: list, resolution: str = None, jetzt_utc: datetime = None) -> list:
+    """
+    Wirft die noch LAUFENDE letzte Kerze weg.
+
+    Um 07:00 ist die aktuelle Tageskerze erst wenige Stunden alt. RSI, MACD, EMA,
+    Bollinger und ATR wurden bisher mit diesem Zwischenstand gerechnet, der
+    Backtest dagegen mit fertigen Kerzen - live lief ein anderes, verrauschteres
+    System. Kerzenzeit = Beginn der Kerze (UTC); jünger als eine Kerzendauer
+    heißt: noch nicht fertig.
+    """
+    if not candles:
+        return candles
+    dauer = KERZEN_DAUER_TAGE.get(str(resolution or KERZEN_AUFLOESUNG).upper())
+    if not dauer:
+        return candles
+    try:
+        t = datetime.fromisoformat(str(candles[-1].get("time", "")).replace("Z", "").split(".")[0])
+    except Exception:
+        return candles
+    jetzt_utc = jetzt_utc or datetime.now(timezone.utc).replace(tzinfo=None)
+    if jetzt_utc - t < timedelta(days=dauer):
+        return candles[:-1]
+    return candles
 
 
 def call_claude(user_prompt: str, system_prompt: str, web_search: bool = False,
@@ -378,7 +405,9 @@ Antworte NUR mit JSON:
         if not isinstance(p, dict) or not p.get("asset"):
             continue
         veto = p.get("veto") is True or str(p.get("veto")).lower() == "true"
-        pruefungen[str(p["asset"]).strip()] = {
+        # normalisiert: "EURUSD", "eur/usd", "Gold" -> Katalog-Name (vorher wurde
+        # ein Veto mit anderer Schreibweise still ignoriert)
+        pruefungen[maerkte.norm(p["asset"])] = {
             "veto":     veto,
             "grund":    str(p.get("grund") or "").strip()[:200],
             "ereignis": (str(p.get("ereignis")).strip()[:120]
@@ -404,6 +433,8 @@ def regel_signal(asset: str, candles: list) -> dict:
         return {"asset": asset, "signal": None, "grund": ind["error"], "indikatoren": {}}
 
     kompakt = {
+        "signalTyp":       ind.get("signalTyp"),
+        "rohsignal":       ind.get("signal"),
         "currentPrice":    ind.get("currentPrice"),
         "trend":           ind.get("trend"),
         "rsi":             ind.get("rsi"),
@@ -419,27 +450,124 @@ def regel_signal(asset: str, candles: list) -> dict:
 
     if richtung is None:
         grund = f"kein Signal ({kompakt['trend']}, RSI {kompakt['rsi']}, MACD {kompakt['macd_trend']})"
-        return {"asset": asset, "signal": None, "grund": grund, "indikatoren": kompakt}
+        return {"asset": asset, "signal": None, "grund": grund, "indikatoren": kompakt, "confluence": conf}
     if conf < REGEL_MIN_CONFLUENCE:
         grund = f"{richtung} zu schwach (Confluence {conf}/10 < {REGEL_MIN_CONFLUENCE})"
-        return {"asset": asset, "signal": None, "grund": grund, "indikatoren": kompakt}
+        return {"asset": asset, "signal": None, "grund": grund, "indikatoren": kompakt, "confluence": conf}
+    # Märkte mit langfristiger Aufwärtsdrift (Indizes, Metalle, Öl): Shorts
+    # verloren im 10-Jahres-Backtest schon VOR Kosten -> nur Long (maerkte.py).
+    if richtung == "short" and maerkte.nur_long(asset):
+        grund = f"Short-Signal ignoriert - {asset} wird nur Long gehandelt (Confluence {conf}/10)"
+        return {"asset": asset, "signal": None, "grund": grund, "indikatoren": kompakt, "confluence": conf}
 
     grund = (f"{sig} | Trend {kompakt['trend']}, MACD {kompakt['macd_trend']}, "
              f"RSI {kompakt['rsi']}, Confluence {conf}/10")
     return {"asset": asset, "signal": richtung, "confluence": conf,
+            "signalTyp": kompakt["signalTyp"],
             "grund": grund, "indikatoren": kompakt}
+
+
+async def _epic_suchen(asset: str, capital) -> str:
+    """Fallback: heißt der Markt bei Capital.com anders, über die Suche finden."""
+    suche = maerkte.info(asset).get("suche") or asset
+    try:
+        treffer = await capital.search_markets(suche)
+    except Exception as e:
+        log.warning(f"[Market Data] Suche '{suche}' fehlgeschlagen: {e}")
+        return ""
+    for m in treffer or []:
+        ep = (m or {}).get("epic")
+        if ep:
+            log.info(f"[Market Data] {asset}: Epic per Suche gefunden → {ep} ({m.get('instrumentName', '')})")
+            maerkte.epic_merken(asset, ep)
+            return ep
+    return ""
 
 
 async def _marktdaten_holen(assets: list[str], capital) -> dict:
     market_data = {}
     for asset in assets:
-        epic = EPIC_MAP.get(asset, asset.replace("/", ""))
-        candles = await capital.get_historical_prices(epic, KERZEN_AUFLOESUNG, KERZEN_ANZAHL)
+        candles = await capital.get_historical_prices(maerkte.epic(asset), KERZEN_AUFLOESUNG, KERZEN_ANZAHL)
+        if not candles:
+            neu = await _epic_suchen(asset, capital)
+            if neu and neu != maerkte.KATALOG.get(asset, {}).get("epic"):
+                candles = await capital.get_historical_prices(neu, KERZEN_AUFLOESUNG, KERZEN_ANZAHL)
         if candles:
-            market_data[asset] = candles
+            # nur FERTIGE Kerzen - genau wie im Backtest
+            market_data[asset] = nur_abgeschlossene(candles, KERZEN_AUFLOESUNG)
         else:
             log.warning(f"[Market Data] {asset}: keine Kerzen empfangen")
     return market_data
+
+
+def _aenderung(candles: list, n: int):
+    try:
+        alt, neu = candles[-1 - n]["close"], candles[-1]["close"]
+        return round((neu / alt - 1) * 100, 2) if alt else None
+    except (IndexError, KeyError, TypeError):
+        return None
+
+
+def marktuebersicht(scan: list[str], market_data: dict, handel: list[str] = None,
+                    offen: list[str] = None) -> dict:
+    """
+    Komplette Marktanalyse über ALLE gescannten Märkte - reine Indikatoren,
+    keine KI-Kosten. Liefert eine Zeile je Markt und eine Zusammenfassung
+    (Marktbreite je Anlageklasse, stärkste/schwächste Märkte).
+    """
+    handel = {maerkte.norm(a) for a in (handel or [])}
+    offen = {maerkte.norm(a) for a in (offen or [])}
+    zeilen = []
+    for asset in scan:
+        candles = market_data.get(asset) or []
+        basis = {"asset": asset, "klasse": maerkte.klasse(asset),
+                 "richtungsregel": "nur Long" if maerkte.nur_long(asset) else "beide"}
+        if len(candles) < 60:
+            zeilen.append({**basis, "status": "keine Daten", "grund": f"{len(candles)} Kerzen"})
+            continue
+        r = regel_signal(asset, candles)
+        ind = r.get("indikatoren", {})
+        if asset in offen:
+            status = "Trade offen"
+        elif r.get("signal"):
+            status = "Signal" if asset in handel else "Signal (nur beobachtet)"
+        else:
+            status = "kein Signal" if asset in handel else "beobachtet"
+        zeilen.append({
+            **basis,
+            "kurs":       ind.get("currentPrice"),
+            "trend":      ind.get("trend"),
+            "rsi":        ind.get("rsi"),
+            "macd":       ind.get("macd_trend"),
+            "atrPct":     ind.get("atrPct"),
+            "confluence": r.get("confluence"),
+            "signalTyp":  ind.get("signalTyp"),
+            "signal":     r.get("signal"),
+            "chg1d":      _aenderung(candles, 1),
+            "chg20d":     _aenderung(candles, 20),
+            "handel":     asset in handel,
+            "status":     status,
+            "grund":      r.get("grund", ""),
+        })
+
+    mit_daten = [z for z in zeilen if z.get("trend")]
+    klassen = {}
+    for z in mit_daten:
+        k = klassen.setdefault(z["klasse"], {"auf": 0, "ab": 0, "seit": 0})
+        k["auf" if z["trend"] == "uptrend" else "ab" if z["trend"] == "downtrend" else "seit"] += 1
+    sortiert = sorted((z for z in mit_daten if z.get("chg20d") is not None), key=lambda z: z["chg20d"])
+    staerkste = [f"{z['asset']} {z['chg20d']:+.1f}%" for z in reversed(sortiert[-3:])]
+    schwaechste = [f"{z['asset']} {z['chg20d']:+.1f}%" for z in sortiert[:3]]
+    auf = sum(k["auf"] for k in klassen.values())
+    ab = sum(k["ab"] for k in klassen.values())
+    teile = [f"{name} ↑{k['auf']} ↓{k['ab']}" + (f" ↔{k['seit']}" if k["seit"] else "")
+             for name, k in sorted(klassen.items())]
+    text = (f"Marktbreite: {auf} von {len(mit_daten)} Märkten im Aufwärtstrend, {ab} im Abwärtstrend "
+            f"({' | '.join(teile)}). 20 Tage stärkste: {', '.join(staerkste) or '-'}; "
+            f"schwächste: {', '.join(schwaechste) or '-'}.") if mit_daten else "Keine Marktdaten."
+    return {"zeilen": zeilen, "klassen": klassen, "text": text,
+            "staerkste": staerkste, "schwaechste": schwaechste,
+            "signale": [z["asset"] for z in zeilen if z.get("signal")]}
 
 
 def _vola_und_atr(market_data: dict) -> tuple:
@@ -497,7 +625,7 @@ async def _regel_pipeline(assets: list[str], market_data: dict) -> dict:
                 "entryReason": r["grund"], "summary": f"Regeln: {r['grund']}",
             })
             continue
-        p = veto["pruefungen"].get(asset, {})
+        p = veto["pruefungen"].get(maerkte.norm(asset), {})
         ist_veto = bool(p.get("veto"))
         conf = int(r["confluence"]) * 10
         summary = f"Regeln: {r['grund']}"
@@ -518,6 +646,9 @@ async def _regel_pipeline(assets: list[str], market_data: dict) -> dict:
             "status":       "rejected" if ist_veto else "pending",   # Dashboard: ✕ ABGELEHNT
             "signalQuelle": "regeln",
             "veto":         ist_veto,
+            "signalTyp":    r.get("signalTyp"),
+            "confluence":   int(r["confluence"]),
+            "klasse":       maerkte.klasse(asset),
             "vetoGrund":    p.get("grund") if ist_veto else "",
             "vetoEreignis": p.get("ereignis") if ist_veto else None,
             "vetoFehler":   bool(veto.get("fehler")),
@@ -577,55 +708,66 @@ async def _ki_pipeline(assets: list[str], strategy: str, risk_pct: float, sl_pct
 # ── MAIN PIPELINE ──
 async def run_pipeline(assets: list[str], strategy: str = "adaptive", risk_pct: float = 2.0,
                        sl_pct: float = 1.5, tp_pct: float = 3.0, position_size: float = 1000,
-                       capital_client=None, skip_assets: list[str] = None) -> dict:
-    from datetime import datetime
+                       capital_client=None, skip_assets: list[str] = None,
+                       scan_assets: list[str] = None) -> dict:
+    """
+    assets      : Märkte, auf denen gehandelt werden darf
+    skip_assets : davon mit offenem Trade (keine neue Entscheidung, keine KI)
+    scan_assets : zusätzlich nur ANALYSIERTE Märkte (komplette Marktübersicht)
+    """
     from capital_client import CapitalClient
 
-    log.info("=" * 60)
-    log.info(f"TRADING PIPELINE START | {', '.join(assets)} | Signalquelle: {SIGNAL_QUELLE} | Modell: {AGENT_MODEL}")
-    log.info("=" * 60)
-
-    # Assets mit offenem Trade gar nicht erst analysieren - ein neuer Trade
-    # würde ohnehin abgelehnt, die KI-Aufrufe wären verschenkt.
-    skip  = {a for a in (skip_assets or []) if a in assets}
+    assets = [maerkte.norm(a) for a in assets]
+    skip  = {maerkte.norm(a) for a in (skip_assets or [])} & set(assets)
     aktiv = [a for a in assets if a not in skip]
+    scan  = list(dict.fromkeys(assets + [maerkte.norm(a) for a in (scan_assets or [])]))
+
+    log.info("=" * 60)
+    log.info(f"TRADING PIPELINE START | Handel: {', '.join(assets)} | Scan: {len(scan)} Märkte | "
+             f"Signalquelle: {SIGNAL_QUELLE} | Modell: {AGENT_MODEL}")
+    log.info("=" * 60)
     if skip:
-        log.info(f"[Pipeline] Übersprungen (Trade offen): {', '.join(sorted(skip))}")
+        log.info(f"[Pipeline] Trade offen, keine neue Entscheidung: {', '.join(sorted(skip))}")
 
     basis = {
         "timestamp":    datetime.now().isoformat(),
         "assets":       assets,
+        "scan":         scan,
         "signalQuelle": SIGNAL_QUELLE,
         "agentModel":   AGENT_MODEL,
         "uebersprungen": sorted(skip),
     }
-    if not aktiv:
-        log.info("[Pipeline] Alle Assets haben offene Trades → nichts zu analysieren, keine KI-Aufrufe")
-        return {**basis, "decisions": [], "marketOverview": "Alle Assets haben bereits offene Trades.",
-                "sessionScore": 0, "recommendation": "Warten, bis Trades geschlossen sind",
-                "strategyUsed": "Regeln + KI-Veto" if SIGNAL_QUELLE == "regeln" else strategy,
-                "agentReports": {"risk": {"approved": True}}, "volatility": {}, "atr_pct": {}}
 
-    # ── 0. ECHTE MARKTDATEN HOLEN ──
-    # TAGES-Kerzen: die Haltedauer liegt bei Wochen, nicht Stunden.
-    log.info(f"[Market Data] Hole {KERZEN_AUFLOESUNG}-Kerzen für {', '.join(aktiv)}...")
-    # Vorhandenen Client mitbenutzen statt eine ZWEITE Sitzung aufzubauen.
-    # Capital.com erlaubt nur eine Anmeldung pro Sekunde.
+    # ── 0. ECHTE MARKTDATEN HOLEN (alle gescannten Märkte, nur fertige Kerzen) ──
     capital = capital_client or CapitalClient()
     if not capital.is_connected():
         await capital.connect()
-    market_data = await _marktdaten_holen(aktiv, capital)
+    log.info(f"[Market Data] Hole {KERZEN_AUFLOESUNG}-Kerzen für {len(scan)} Märkte...")
+    market_data = await _marktdaten_holen(scan, capital)
 
-    if SIGNAL_QUELLE == "ki":
+    # ── 1. KOMPLETTE MARKTANALYSE (ohne KI) ──
+    uebersicht = marktuebersicht(scan, market_data, handel=assets, offen=sorted(skip))
+    log.info(f"[Marktanalyse] {uebersicht['text']}")
+
+    # ── 2. ENTSCHEIDUNGEN nur für handelbare Märkte ohne offenen Trade ──
+    if not aktiv:
+        log.info("[Pipeline] Alle Handels-Märkte haben offene Trades → keine Entscheidungen, keine KI-Aufrufe")
+        result = {"decisions": [], "marketOverview": "Alle Handels-Märkte haben bereits offene Trades.",
+                  "sessionScore": 0, "recommendation": "Warten, bis Trades geschlossen sind",
+                  "strategyUsed": "Regeln + KI-Veto" if SIGNAL_QUELLE == "regeln" else strategy,
+                  "agentReports": {"risk": {"approved": True}}}
+    elif SIGNAL_QUELLE == "ki":
         result = await _ki_pipeline(aktiv, strategy, risk_pct, sl_pct, tp_pct, market_data)
     else:
         result = await _regel_pipeline(aktiv, market_data)
 
     volatility, atr_werte = _vola_und_atr(market_data)
     result.update(basis)
-    result["volatility"] = volatility
-    result["atr_pct"]    = atr_werte
-    log.info(f"[Volatilität] {volatility}")
+    result["volatility"]       = volatility
+    result["atr_pct"]          = atr_werte
+    result["marktuebersicht"]  = uebersicht
+    ki_lage = str(result.get("marketOverview") or "").strip()
+    result["marketOverview"]   = uebersicht["text"] + (f" {ki_lage}" if ki_lage else "")
     log.info(f"[ATR%] {atr_werte}")
 
     log.info(f"PIPELINE FERTIG | Score: {result.get('sessionScore')}/100 | "
