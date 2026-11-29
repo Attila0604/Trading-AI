@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Trading Multi-Agent v3.0</title>
+<title>Trading Multi-Agent v3.4</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Orbitron:wght@700;900&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -230,7 +230,7 @@ button:hover{filter:brightness(1.15)}
     <div class="card" style="height:560px;display:flex;flex-direction:column">
       <div class="card-title">AGENT-PROTOKOLL</div>
       <div class="log-box" id="log-box">
-        <div class="log-row"><span class="log-t" id="init-t">--:--:--</span><span>🔵</span><span class="log-info">Multi-Agent v3.0 bereit.</span></div>
+        <div class="log-row"><span class="log-t" id="init-t">--:--:--</span><span>🔵</span><span class="log-info">Multi-Agent v3.4 bereit · Regeln + KI-Veto · 18 Märkte.</span></div>
       </div>
     </div>
   </div>
@@ -331,7 +331,7 @@ button:hover{filter:brightness(1.15)}
     </div>
     <div>
       <div class="card">
-        <div class="card-title">STRATEGIE</div>
+        <div class="card-title">STRATEGIE <span style="color:var(--muted);font-weight:400;letter-spacing:0">– wirkt nur im KI-Modus (SIGNAL_QUELLE=ki), nicht bei „Regeln + KI-Veto“</span></div>
         <div id="strat-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:7px"></div>
       </div>
       <div class="card">
@@ -386,7 +386,7 @@ button:hover{filter:brightness(1.15)}
         </div>
         <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #18183033">
           <span style="color:var(--muted);font-size:10px">Ergebnis-Check</span>
-          <span style="color:var(--green);font-size:10px">alle 4 Stunden</span>
+          <span style="color:var(--green);font-size:10px">alle 4 h (01:10 … 21:10)</span>
         </div>
         <div style="display:flex;justify-content:space-between;padding:6px 0">
           <span style="color:var(--muted);font-size:10px">Nächste Analyse</span>
@@ -854,7 +854,6 @@ async function configSpeichern(){
   });
   if(r&&r.status==="gespeichert"){
     toast("✅ Konfiguration gespeichert!","ok");
-    document.getElementById("strat-badge").textContent=`🎯 Strategie: ${cfg.strategy}`;
   }else toast("Fehler beim Speichern","err");
 }
 
@@ -917,11 +916,11 @@ function renderStrats(){
 function renderSliders(){
   const wrap=document.getElementById("slider-wrap");if(!wrap)return;
   const sliders=[
-    {key:"risk",label:"Max Risiko / Trade",min:0.5,max:10,step:0.5,val:cfg.risk,unit:"%"},
-    {key:"sl",label:"Stop Loss",min:0.5,max:10,step:0.5,val:cfg.sl,unit:"%"},
-    {key:"tp",label:"Take Profit",min:0.5,max:20,step:0.5,val:cfg.tp,unit:"%"},
-    {key:"size",label:"Position Size",min:100,max:10000,step:100,val:cfg.size,unit:"€"},
-    {key:"conf",label:"Min. Konfidenz",min:50,max:99,step:5,val:cfg.conf,unit:"%"},
+    {key:"risk",label:"Max Risiko / Trade (= Verlust bei Stop)",min:0.5,max:10,step:0.5,val:cfg.risk,unit:"%"},
+    {key:"sl",label:"Stop Loss (nur Ersatz – normal aus der Tagesschwankung/ATR)",min:0.5,max:10,step:0.5,val:cfg.sl,unit:"%"},
+    {key:"tp",label:"Take Profit (nur Ersatz – normal 2× Stop)",min:0.5,max:20,step:0.5,val:cfg.tp,unit:"%"},
+    {key:"size",label:"Position Size (nur echte Orders – gesperrt)",min:100,max:10000,step:100,val:cfg.size,unit:"€"},
+    {key:"conf",label:"Min. Konfidenz (60 = Confluence 6/10)",min:50,max:99,step:5,val:cfg.conf,unit:"%"},
   ];
   wrap.innerHTML=sliders.map(s=>`
     <div style="margin-bottom:10px">
@@ -1090,9 +1089,9 @@ function renderMM(){
 function renderModes(){
   const wrap=document.getElementById("mode-btns");if(!wrap)return;wrap.innerHTML="";
   const modes=[
-    {id:"auto",l:"⚡ Vollautomatisch",d:"Signale werden sofort ausgeführt",c:"#10b981"},
-    {id:"semi",l:"⏸ Semi-Automatisch",d:"Jeder Trade bedarf Bestätigung",c:"#22d3ee"},
-    {id:"analysis",l:"📊 Nur Analyse",d:"Keine Orders — nur Signale",c:"#a855f7"},
+    {id:"auto",l:"⚡ Vollautomatisch",d:"Demo-Trades automatisch. Echte Orders nur mit AUTO_TRADE + ORDERS_ENABLED in Railway",c:"#10b981"},
+    {id:"semi",l:"⏸ Semi-Automatisch",d:"Demo-Trades automatisch, keine echten Orders (für die Demo wie Vollautomatisch)",c:"#22d3ee"},
+    {id:"analysis",l:"📊 Nur Analyse",d:"Nur Signale + Marktübersicht, keine Demo-Trades",c:"#a855f7"},
   ];
   modes.forEach(m=>{
     const sel=cfg.mode===m.id;
@@ -1287,10 +1286,10 @@ async function ladeSettings(){
   if(s){
     document.getElementById("s-next").textContent=s.next_scheduled?new Date(s.next_scheduled).toLocaleString("de-AT"):"—";
     document.getElementById("sysinfo").innerHTML=[
-      ["Version","Multi-Agent v3.3"],
-      ["Agenten","7 KI-Agenten"],
-      ["Assets",(s.assets||[]).join(", ")],
-      ["Strategie",s.strategy||"—"],
+      ["Version","Multi-Agent v3.4"],
+      ["Signale",s.signal_quelle==="regeln"?"Regeln + KI-Veto":"KI-Agenten ("+(s.strategy||"—")+")"],
+      ["KI-Modell",s.agent_model||"—"],
+      ["Gehandelt",(s.assets||[]).join(", ")],
       ["Capital.com",s.capital_connected?"✅ Verbunden":"❌ Getrennt"],
       ["Demo Kapital",s.demo_kapital?"€"+fmt(s.demo_kapital):"—"],
       ["Demo ROI",s.demo_roi!=null?(s.demo_roi>=0?"+":"")+s.demo_roi.toFixed(2)+"%":"—"],
@@ -1302,7 +1301,7 @@ async function ladeSettings(){
       });
     }
     if(s.next_scheduled)document.getElementById("next-run").textContent=new Date(s.next_scheduled).toLocaleString("de-AT");
-    if(s.strategy)document.getElementById("strat-badge").textContent=`🎯 Strategie: ${s.strategy}`;
+    if(s.strategy)document.getElementById("strat-badge").textContent=s.signal_quelle==="regeln"?"🎯 Regeln + KI-Veto":`🎯 Strategie: ${s.strategy}`;
   }
 }
 async function connectCap(){
@@ -1322,7 +1321,7 @@ async function pollStatus(){
   if(s){
     if(s.next_scheduled)document.getElementById("next-run").textContent=new Date(s.next_scheduled).toLocaleString("de-AT");
     if(s.demo_kapital)document.getElementById("demo-badge").textContent="💰 Demo: €"+fmt(s.demo_kapital);
-    if(s.strategy)document.getElementById("strat-badge").textContent=`🎯 Strategie: ${s.strategy}`;
+    if(s.strategy)document.getElementById("strat-badge").textContent=s.signal_quelle==="regeln"?"🎯 Regeln + KI-Veto":`🎯 Strategie: ${s.strategy}`;
     if(s.capital_connected){
       const b=document.getElementById("cap-badge");
       if(b){b.textContent="● Capital.com verbunden";b.style.cssText="background:#10b98120;color:#10b981;border:1px solid #10b98133";}

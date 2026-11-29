@@ -384,6 +384,14 @@ REGELN FÜR DICH:
 - Blockiere NUR mit konkretem, benennbarem Grund (Ereignis + Datum oder
   konkrete Meldung). Allgemeine Unsicherheit, "hohe Volatilität" oder deine
   eigene Meinung über die Richtung sind KEIN Grund.
+- ZEITFENSTER: Nur Termine, die in den NÄCHSTEN 48 STUNDEN stattfinden, sind ein
+  Grund. Ein Termin danach (z.B. Zinsentscheid in einer Woche) ist KEIN Grund -
+  auch nicht mit dem Argument "die Haltedauer überlappt den Termin". Bei mehreren
+  Wochen Haltedauer überlappt JEDER Trade irgendeinen Termin; das ist durch die
+  weiten Stops bereits eingeplant.
+- Bekannte Entwicklungen, die sich schon im Kurs zeigen (z.B. Abflüsse seit Tagen,
+  ein laufender Abwärtstrend, "Rückgang seit Jahresbeginn"), sind KEIN Grund -
+  die Regeln haben den Kurs bereits gesehen.
 - Im Zweifel: KEIN Veto.
 
 Antworte NUR mit JSON:
@@ -705,6 +713,11 @@ async def _ki_pipeline(assets: list[str], strategy: str, risk_pct: float, sl_pct
     return result
 
 
+def _jetzt_wien():
+    from config import jetzt
+    return jetzt()
+
+
 # ── MAIN PIPELINE ──
 async def run_pipeline(assets: list[str], strategy: str = "adaptive", risk_pct: float = 2.0,
                        sl_pct: float = 1.5, tp_pct: float = 3.0, position_size: float = 1000,
@@ -730,7 +743,7 @@ async def run_pipeline(assets: list[str], strategy: str = "adaptive", risk_pct: 
         log.info(f"[Pipeline] Trade offen, keine neue Entscheidung: {', '.join(sorted(skip))}")
 
     basis = {
-        "timestamp":    datetime.now().isoformat(),
+        "timestamp":    _jetzt_wien().isoformat(),   # Wiener Zeit wie überall sonst
         "assets":       assets,
         "scan":         scan,
         "signalQuelle": SIGNAL_QUELLE,
