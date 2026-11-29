@@ -421,13 +421,14 @@ async def lifespan(app: FastAPI):
         f"🤖 *Trading-Agent gestartet*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"📊 Analyse: täglich 07:00 Uhr\n"
-        f"💹 Assets: {', '.join(active_config['assets'])}\n"
-        f"🎯 Strategie: {active_config['strategy']}\n"
+        f"🌍 Marktanalyse: {len(maerkte.scan_liste())} Märkte\n"
+        f"💹 Gehandelt: {', '.join(active_config['assets'])}\n"
+        f"🎯 Signale: {'Regeln + KI-Veto' if SIGNAL_QUELLE == 'regeln' else 'KI (' + active_config['strategy'] + ')'}\n"
         f"💵 Money-Mgmt: {MODI.get(active_config['mm_modus'], {}).get('name', active_config['mm_modus'])}\n"
         f"⚡ Auto-Trade: {'AN' if AUTO_TRADE else 'AUS'}\n"
         f"🔗 Capital.com: {'✅ Verbunden' if capital.is_connected() else '❌ Getrennt'}\n"
         f"📅 Tages-Report: 20:00 Uhr\n"
-        f"🔍 Ergebnis-Check: alle 4h\n"
+        f"🔍 Ergebnis-Check: alle 4h (01:10, 05:10 … 21:10)\n"
         f"🛡️ Portfolio-Schutz: aktiv (Backend)\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🌐 {DASHBOARD_URL}"
@@ -436,7 +437,7 @@ async def lifespan(app: FastAPI):
     scheduler.shutdown()
 
 
-app = FastAPI(title="Trading Multi-Agent v3.3", lifespan=lifespan,
+app = FastAPI(title="Trading Multi-Agent v3.4", lifespan=lifespan,
               dependencies=[Depends(pruefe_token)])
 
 
@@ -683,7 +684,7 @@ async def run_analysis_pipeline(req: AnalyzeRequest):
             f"🔧 {'Regeln + KI-Veto' if quelle == 'regeln' else 'Strategie: *' + req.strategy + '*'}\n"
         )
         if result.get("uebersprungen"):
-            msg += f"⏭ Trade offen, nicht analysiert: {', '.join(result['uebersprungen'])}\n"
+            msg += f"⏭ Trade offen (keine neue Entscheidung): {', '.join(result['uebersprungen'])}\n"
 
         if wochenende:
             msg += f"📅 _Wochenende: nur BTC/ETH handelbar_\n"
